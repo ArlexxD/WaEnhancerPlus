@@ -40,8 +40,8 @@ android {
         minSdk = 28
         //noinspection OldTargetApi
         targetSdk = 34
-        versionCode = 171
-        versionName = "1.7.1 ($gitHash)"
+        versionCode = 172
+        versionName = "1.7.2 ($gitHash)"
         multiDexEnabled = true
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -145,11 +145,11 @@ android {
 androidComponents {
     onVariants { variant ->
         val appName = when (variant.flavorName) {
-            "business" -> "WaEnhancer-Business"
-            else -> "WaEnhancer"
+            "business" -> "WaEnhancer-Business-u"
+            else -> "WaEnhancer-u"
         }
         variant.outputs.forEach { output ->
-            output.outputFileName.set(output.versionName.map { "$appName-$it.apk" })
+            output.outputFileName.set(output.versionName.map { "$appName-$it-ArlexxD.apk" })
         }
 
         // Hotfix: YukiHookAPI's KSP generates META-INF/xposed/*, so the java resource
