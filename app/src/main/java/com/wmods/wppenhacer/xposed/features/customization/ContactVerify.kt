@@ -19,6 +19,7 @@ import com.wmods.wppenhacer.xposed.utils.DesignUtils
 import com.wmods.wppenhacer.xposed.utils.ReflectionUtils
 import com.wmods.wppenhacer.xposed.utils.Utils
 import com.wmods.wppenhacer.xposed.utils.YukiLog
+import java.lang.ref.WeakReference
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicReference
 
@@ -28,6 +29,7 @@ class ContactVerify(loader: ClassLoader, preferences: SharedPreferences) :
     companion object {
         private const val TAG_CONTACT_CHECKER = "contact_checker"
         private const val STATUS_NOT_ADDED = 401
+        private const val MARQUEE_REPEATS = 1
     }
 
     private val state = ContactCheckState()
@@ -37,7 +39,7 @@ class ContactVerify(loader: ClassLoader, preferences: SharedPreferences) :
         return TextView(activity).apply {
             ellipsize = TextUtils.TruncateAt.MARQUEE
             isSingleLine = true
-            marqueeRepeatLimit = -1
+            marqueeRepeatLimit = MARQUEE_REPEATS
             textSize = 10f
             isFocusable = true
             isFocusableInTouchMode = true
@@ -112,7 +114,7 @@ class ContactVerify(loader: ClassLoader, preferences: SharedPreferences) :
                 val userJid = FMessageWpp.UserJid(fieldUserJid!!.get(args[0]))
                 if (state.pendingUserJid.get() != userJid.userRawString) return@before
                 state.pendingUserJid.set(null)
-                val tv = state.checkerView.get() ?: return@before
+                val tv = state.checkerView.get()?.get() ?: return@before
                 showContactAdded(tv)
             }
         }
@@ -121,7 +123,7 @@ class ContactVerify(loader: ClassLoader, preferences: SharedPreferences) :
                 val userJid = FMessageWpp.UserJid(args[0])
                 if (state.pendingUserJid.get() != userJid.userRawString) return@before
                 state.pendingUserJid.set(null)
-                val tv = state.checkerView.get() ?: return@before
+                val tv = state.checkerView.get()?.get() ?: return@before
                 val status = ReflectionUtils.getArg(args, Int::class.javaObjectType, 0)
                 if (status == STATUS_NOT_ADDED) {
                     showProbablyNotAdded(tv)
@@ -135,11 +137,11 @@ class ContactVerify(loader: ClassLoader, preferences: SharedPreferences) :
     private fun resolveContactChecker(activity: Activity, view: ViewGroup): TextView {
         val textView = view.findViewWithTag(TAG_CONTACT_CHECKER) as? TextView
         if (textView != null) {
-            state.checkerView.set(textView)
+            state.checkerView.set(WeakReference(textView))
             return textView
         }
         return createTextMessageView(activity).also {
-            state.checkerView.set(it)
+            state.checkerView.set(WeakReference(it))
             it.tag = TAG_CONTACT_CHECKER
             view.post { view.addView(it) }
         }
@@ -211,7 +213,7 @@ class ContactVerify(loader: ClassLoader, preferences: SharedPreferences) :
         @Volatile
         var profilePhotoProtocol: Any? = null
         var sendGetProfilePhoto: Class<*>? = null
-        val checkerView = AtomicReference<TextView>()
+        val checkerView = AtomicReference<WeakReference<TextView>?>()
         val pendingUserJid = AtomicReference<String>()
     }
 }

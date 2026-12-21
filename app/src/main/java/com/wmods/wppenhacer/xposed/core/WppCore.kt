@@ -33,10 +33,12 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.luckypray.dexkit.query.enums.StringMatchType
 import java.io.File
+import java.lang.ref.WeakReference
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.Collections
+import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 
 @SuppressLint("StaticFieldLeak")
@@ -46,8 +48,13 @@ object WppCore {
     val listenerActivity: ConcurrentHashMap.KeySetView<ActivityChangeState, Boolean> =
         ConcurrentHashMap.newKeySet<ActivityChangeState>()
 
-    @JvmField
-    internal var mCurrentActivity: Activity? = null
+    private var currentActivityRef = WeakReference<Activity>(null)
+
+    internal var mCurrentActivity: Activity?
+        get() = currentActivityRef.get()
+        set(value) {
+            currentActivityRef = WeakReference(value)
+        }
 
     private val DEVICE_SUFFIX_REGEX = Regex("\\.[\\d:]+@")
     private var mGenJidMethod: Method? = null
@@ -72,10 +79,12 @@ object WppCore {
     private var conversationJidField: Field? = null
     private var meManagerPhoneJidField: Field? = null
     private var meManagerInstance: Any? = null
-    private var mConversationDelegate: Any? = null
+    private var meManagerPhoneJidGetters: List<Method> = emptyList()
+    private var mConversationDelegate: WeakReference<Any>? = null
     private var statusToMessageMethod: Method? = null
     private var statusToMessageMapper: Any? = null
     private var currentConversationJid: FMessageWpp.UserJid? = null
+    private val conversationJids = WeakHashMap<Activity, FMessageWpp.UserJid>()
 
 
     @JvmStatic
@@ -96,7 +105,7 @@ object WppCore {
             conversationJidField = Unobfuscator.loadUserJidConversationDelegate(loader)
             conversationJidField!!.declaringClass.resolve().constructor { }.hookAll {
                 after {
-                    mConversationDelegate = instance
+                    mConversationDelegate = WeakReference(instance)
                 }
             }
 
@@ -136,11 +145,16 @@ object WppCore {
 
             // load me current PhoneJid
             val meManagerClass = Unobfuscator.loadMeManagerClass(loader)
-            meManagerPhoneJidField =
-                ReflectionUtils.getFieldByType(
-                    meManagerClass,
-                    FMessageWpp.UserJid.TYPE_PHONEUSERJID
-                )
+            val phoneJidType = FMessageWpp.UserJid.TYPE_PHONEUSERJID
+            meManagerPhoneJidField = ReflectionUtils.getFieldByType(meManagerClass, phoneJidType)
+            meManagerPhoneJidGetters = meManagerClass.declaredMethods
+                .filter {
+                    it.parameterCount == 0 &&
+                            it.returnType == phoneJidType &&
+                            Modifier.isPublic(it.modifiers) &&
+                            !Modifier.isStatic(it.modifiers)
+                }
+                .onEach { it.isAccessible = true }
             meManagerClass.resolve().constructor { }.hookAll {
                 before {
                     meManagerInstance = instance
@@ -164,11 +178,24 @@ object WppCore {
         }.hookAll {
             before {
                 if (conversationClass.isInstance(instance)) {
-                    val extras = (instance as Activity).intent.extras
-                    val jid = extras?.getString("jid")
+                    val activity = instance as Activity
+                    val jid = activity.intent.extras?.getString("jid")
                     if (jid != null) {
-                        currentConversationJid = FMessageWpp.UserJid(jid)
+                        val userJid = FMessageWpp.UserJid(jid)
+                        conversationJids[activity] = userJid
+                        currentConversationJid = userJid
                     }
+                }
+            }
+        }
+
+        Activity::class.java.resolve().method {
+            name = "onResume"
+            emptyParameters()
+        }.hookAll {
+            before {
+                if (conversationClass.isInstance(instance)) {
+                    conversationJids[instance as Activity]?.let { currentConversationJid = it }
                 }
             }
         }
@@ -178,7 +205,10 @@ object WppCore {
         }.hookAll {
             before {
                 if (conversationClass.isInstance(instance)) {
-                    currentConversationJid = null
+                    val jid = conversationJids.remove(instance as Activity)
+                    if (jid == currentConversationJid || conversationJids.isEmpty()) {
+                        currentConversationJid = null
+                    }
                 }
             }
         }
@@ -485,6 +515,19 @@ object WppCore {
     }
 
     @JvmStatic
+    fun getFMessageFromRowId(rowId: Long): Any? {
+        val messageStore = mCachedMessageStore ?: return null
+        val method = Unobfuscator.loadCachedMessageStoreRowIdMethod(messageStore.javaClass.classLoader!!)
+            ?.takeIf { it.declaringClass.isInstance(messageStore) } ?: return null
+        return try {
+            method.invoke(messageStore, rowId)
+        } catch (e: Exception) {
+            YukiLog.log(e)
+            null
+        }
+    }
+
+    @JvmStatic
     fun createUserJid(rawjid: String?): Any? {
         if (rawjid == null) return null
         return try {
@@ -500,7 +543,7 @@ object WppCore {
         if (currentConversationJid != null) return currentConversationJid
         return try {
             val conversation = getCurrentConversation() ?: return null
-            var conversationDelegate = mConversationDelegate
+            var conversationDelegate = mConversationDelegate?.get()
             if (conversation.javaClass.simpleName == "HomeActivity") {
                 val convFragmentMethod =
                     Unobfuscator.loadHomeConversationFragmentMethod(conversation.classLoader)
@@ -583,20 +626,20 @@ object WppCore {
 
     @JvmStatic
     fun getCurrentConversation(): Activity? {
-        if (mCurrentActivity == null) return null
+        val activity = mCurrentActivity ?: return null
         try {
             val conversation =
                 ReflectionUtils.findClass(
                     "com.whatsapp.Conversation",
-                    mCurrentActivity!!.classLoader
+                    activity.classLoader
                 )
-            if (conversation.isInstance(mCurrentActivity)) return mCurrentActivity
+            if (conversation.isInstance(activity)) return activity
 
-            if (mCurrentActivity!!.resources.configuration.smallestScreenWidthDp >= 600 && homeActivityClass.isInstance(
-                    mCurrentActivity
+            if (activity.resources.configuration.smallestScreenWidthDp >= 600 && homeActivityClass.isInstance(
+                    activity
                 )
             ) {
-                return mCurrentActivity
+                return activity
             }
         } catch (_: Exception) {
         }
@@ -721,7 +764,11 @@ object WppCore {
     @JvmStatic
     fun getMyUserJid(): FMessageWpp.UserJid? {
         return try {
-            FMessageWpp.UserJid(meManagerPhoneJidField?.get(meManagerInstance))
+            val meManager = meManagerInstance ?: return null
+            val phoneJid = meManagerPhoneJidGetters.firstNotNullOfOrNull { getter ->
+                runCatching { getter.invoke(meManager) }.getOrNull()
+            } ?: meManagerPhoneJidField?.get(meManager)
+            FMessageWpp.UserJid(phoneJid)
         } catch (e: Exception) {
             YukiLog.log(e)
             null
