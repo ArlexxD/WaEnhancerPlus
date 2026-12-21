@@ -2,13 +2,13 @@
 <resources>
     <string-array name="supported_versions_wpp">
        
-        <item>2.27.48.xx</item>
-        <item>2.27.49.xx</item>
+        <item>2.26.xx</item>
+        <item>2.27.xx</item>
     </string-array>
     <string-array name="supported_versions_business">
       
-        <item>2.27.48.xx</item>
-        <item>2.27.49.xx</item>
+        <item>2.26.xx</item>
+        <item>2.27.xx</item>
     </string-array>
 
 
